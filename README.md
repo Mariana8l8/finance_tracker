@@ -80,6 +80,18 @@ or:
 finance-tracker
 ```
 
+Run demos of all laboratory works 1-10 in one go (ends with an OK/FAILED summary):
+
+```bash
+finance-tracker --all
+```
+
+Run one laboratory demo:
+
+```bash
+finance-tracker --lab 4
+```
+
 ## Run API
 
 ```bash

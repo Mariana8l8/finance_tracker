@@ -1,10 +1,16 @@
 """Console entry point for the finance tracker laboratory project."""
 
+import argparse
+from collections.abc import Callable, Sequence
 from itertools import chain, islice
 import logging
 from pathlib import Path
 from datetime import date
+import subprocess
+import sys
+from time import perf_counter
 from typing import cast
+from uuid import uuid4
 
 from finance_tracker.analytics import (
     build_summary,
@@ -486,10 +492,278 @@ def run_lab7_demo() -> None:
         )
 
 
-def main() -> None:
-    """Run the laboratory work 2 demonstration."""
+def run_lab1_demo() -> None:
+    """Run the basic operation model demo from laboratory work 1."""
 
-    run_lab2_demo()
+    from finance_tracker.models import Operation
+    from finance_tracker.services import (
+        add_operation,
+        calculate_balance,
+        calculate_expenses,
+        calculate_expenses_by_category,
+        calculate_income,
+        filter_by_category,
+        sort_by_date,
+    )
+
+    print("\n=== LAB 1 BASIC FINANCE TRACKER LOGIC ===")
+    operations: list[Operation] = []
+    add_operation(operations, Operation(date(2026, 9, 5), "Food", 620.0, "expense"))
+    add_operation(operations, Operation(date(2026, 9, 1), "Salary", 32_000.0, "income"))
+    add_operation(operations, Operation(date(2026, 9, 3), "food", 1_850.5, "expense"))
+
+    print("Income:", calculate_income(operations))
+    print("Expenses:", calculate_expenses(operations))
+    print("Balance:", calculate_balance(operations))
+    print("Expenses by category:", calculate_expenses_by_category(operations))
+    print("Filter 'FOOD' (case-insensitive):", len(filter_by_category(operations, "FOOD")))
+    print("Sorted by date:", [operation.date.isoformat() for operation in sort_by_date(operations)])
+
+    try:
+        Operation(date(2026, 9, 6), "Food", -10.0, "expense")
+    except ValueError as error:
+        print("Validation in __post_init__:", error)
+
+
+def run_lab6_demo() -> None:
+    """Run the pytest suite with coverage from laboratory work 6."""
+
+    print("\n=== LAB 6 PYTEST SUITE WITH COVERAGE ===")
+    if not Path("tests").is_dir():
+        print("Skipped: run the command from the project root to execute tests.")
+        return
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:warnings",
+            "--cov=finance_tracker",
+            "--cov-report=term:skip-covered",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = result.stdout.strip().splitlines()
+    for line in lines:
+        if line.startswith(("TOTAL", "Required test coverage")) or " passed" in line:
+            print(line)
+    if result.returncode != 0:
+        print("\n".join(lines[-30:]))
+        print(result.stderr.strip())
+
+
+def run_lab8_demo() -> None:
+    """Call the REST API endpoints from laboratory work 8 in-process."""
+
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        from fastapi.testclient import TestClient
+
+        from finance_tracker.api import app
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    print("\n=== LAB 8 FASTAPI REST API ===")
+    budget_name = f"Demo budget {uuid4().hex[:6]}"
+
+    with TestClient(app) as client:
+
+        def call(method: str, url: str, payload: object | None = None) -> object:
+            response = client.request(method, url, json=payload)
+            body = response.json() if response.content else None
+            print(f"{method:6} {url:42} -> {response.status_code} {body}")
+            return body
+
+        call("GET", "/health")
+        budget = cast(dict[str, object], call("POST", "/budgets", {"name": budget_name}))
+        budget_id = budget["id"]
+        call("POST", "/budgets", {"name": budget_name})
+
+        salary = cast(
+            dict[str, object],
+            call("POST", f"/budgets/{budget_id}/categories", {"name": "Salary"}),
+        )
+        food = cast(
+            dict[str, object],
+            call(
+                "POST",
+                f"/budgets/{budget_id}/categories",
+                {"name": "Food", "spending_limit_amount": 2_000},
+            ),
+        )
+
+        call(
+            "POST",
+            f"/budgets/{budget_id}/transactions",
+            {
+                "category_id": salary["id"],
+                "occurred_on": "2026-09-01",
+                "transaction_type": "income",
+                "amount": 32_000,
+                "description": "Monthly salary",
+            },
+        )
+        expense = cast(
+            dict[str, object],
+            call(
+                "POST",
+                f"/budgets/{budget_id}/transactions",
+                {
+                    "category_id": food["id"],
+                    "occurred_on": "2026-09-03",
+                    "transaction_type": "expense",
+                    "amount": 1_850.5,
+                    "description": "Groceries",
+                },
+            ),
+        )
+        call(
+            "POST",
+            f"/budgets/{budget_id}/transactions",
+            {
+                "category_id": food["id"],
+                "occurred_on": "2026-09-04",
+                "transaction_type": "expense",
+                "amount": -5,
+                "description": "Invalid amount",
+            },
+        )
+
+        call("GET", f"/budgets/{budget_id}/transactions?transaction_type=expense")
+        call("PATCH", f"/transactions/{expense['id']}", {"notes": "Supermarket"})
+        call("GET", f"/budgets/{budget_id}/summary")
+        call("GET", "/budgets/999999")
+        call("DELETE", f"/budgets/{budget_id}")
+
+    print("Interactive docs: uvicorn finance_tracker.api:app  ->  http://127.0.0.1:8000/docs")
+
+
+def run_lab9_demo() -> None:
+    """Run a short performance comparison from laboratory work 9."""
+
+    from statistics import mean
+
+    from finance_tracker.performance import (
+        cached_period_report,
+        clear_cached_period_reports,
+        compare_statistics,
+        count_processed_with_threads,
+        generate_performance_transactions,
+        measure_time,
+        statistics_numpy,
+        statistics_python,
+        statistics_thread_pool,
+    )
+    from finance_tracker.profiling import baseline_memory_profile
+
+    print("\n=== LAB 9 PERFORMANCE: LOOPS, THREADS, NUMPY, CACHE ===")
+    size = 200_000
+    records = generate_performance_transactions(size)
+    baseline = statistics_python(records)
+    clear_cached_period_reports()
+    cached_period_report(size, "2026-01", "2026-12")
+
+    methods: list[tuple[str, Callable[[], object]]] = [
+        ("Python loops", lambda: statistics_python(records)),
+        ("ThreadPoolExecutor x4", lambda: statistics_thread_pool(records, workers=4)),
+        ("NumPy", lambda: statistics_numpy(records)),
+        ("Cached repeated report", lambda: cached_period_report(size, "2026-01", "2026-12")),
+    ]
+    baseline_time = 0.0
+    print(f"Dataset: {size} records")
+    print(f"{'Method':24} {'Mean time, s':>14} {'Speedup':>10}")
+    for name, callback in methods:
+        elapsed = mean(measure_time(callback, repeats=3))
+        if not baseline_time:
+            baseline_time = elapsed
+        speedup = baseline_time / elapsed if elapsed else float("inf")
+        print(f"{name:24} {elapsed:14.6f} {speedup:9.2f}x")
+
+    print(
+        "NumPy result equals Python result:",
+        compare_statistics(baseline, statistics_numpy(records)),
+    )
+    print("Threads + Lock processed:", count_processed_with_threads(records))
+    _, memory = baseline_memory_profile(50_000)
+    print(f"Peak memory for 50,000 records: {memory.peak_mb:.2f} MB")
+    print("Full benchmark: python benchmarks/benchmark_lab09.py")
+
+
+def run_lab10_demo() -> None:
+    """Show production settings and release artifacts from laboratory work 10."""
+
+    from finance_tracker import __version__
+    from finance_tracker.config import get_settings
+
+    print("\n=== LAB 10 PRODUCTION READINESS ===")
+    settings = get_settings()
+    print("Package version:", __version__)
+    print("App name:", settings.app_name)
+    print("Environment (APP_ENV):", settings.environment)
+    print("Database (DATABASE_URL):", settings.database_url)
+    print("Log level (LOG_LEVEL):", settings.log_level)
+    for path in (".env.example", "Dockerfile", ".dockerignore", ".github/workflows/ci.yml"):
+        print(f"{path:28} {'present' if Path(path).exists() else 'missing'}")
+    print(
+        "Docker: docker build -t finance-tracker:1.0 . && docker run -p 8000:8000 finance-tracker:1.0"
+    )
+
+
+LAB_DEMOS: dict[int, Callable[[], None]] = {
+    1: run_lab1_demo,
+    2: run_lab2_demo,
+    3: run_lab3_demo,
+    4: run_lab4_demo,
+    5: run_lab5_demo,
+    6: run_lab6_demo,
+    7: run_lab7_demo,
+    8: run_lab8_demo,
+    9: run_lab9_demo,
+    10: run_lab10_demo,
+}
+
+
+def run_all_demos() -> None:
+    """Run every laboratory demo in order and report which ones failed."""
+
+    results: list[tuple[int, str, float]] = []
+    for lab, demo in LAB_DEMOS.items():
+        started = perf_counter()
+        try:
+            demo()
+        except Exception as error:  # keep going so one failure does not hide the rest
+            results.append((lab, f"FAILED: {error!r}", perf_counter() - started))
+        else:
+            results.append((lab, "OK", perf_counter() - started))
+
+    print("\n=== SUMMARY: ALL LABORATORY WORKS ===")
+    for lab, status, elapsed in results:
+        print(f"Lab {lab:>2}  {status:10} {elapsed:8.2f} s")
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Run one laboratory demo or the whole project demonstration."""
+
+    parser = argparse.ArgumentParser(
+        prog="finance-tracker",
+        description="Finance Tracker laboratory project demos.",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--all", action="store_true", help="run demos of all labs 1-10")
+    group.add_argument("--lab", type=int, choices=sorted(LAB_DEMOS), help="run one lab demo")
+    args = parser.parse_args(argv)
+
+    if args.all:
+        run_all_demos()
+    else:
+        LAB_DEMOS[args.lab or 2]()
 
 
 if __name__ == "__main__":
